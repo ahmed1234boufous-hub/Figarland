@@ -1,6 +1,0 @@
-node_modules/
-data/
-prisma/data/
-.env
-*.log
-.DS_Store
