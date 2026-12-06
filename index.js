@@ -44,11 +44,14 @@ const CONFIG = {
   features: {                                    // global module switches (servers can also toggle)
     moderation: true, economy: true, leveling: true, fun: true, tickets: true,
     giveaways: true, customCommands: true, logging: true, welcome: true,
+    automod: true, suggestions: true, birthdays: true,
   },
   welcome: {
     message: '👋 Welcome {user} to **{server}**! You are member **#{count}**.',
     leave: '😢 **{username}** has left **{server}**.',
+    dmMessage: '🎉 Welcome to **{server}**, {username}! Enjoy your stay.',
   },
+  birthdays: { message: '🎂 It is {user}\'s birthday today! Happy birthday! 🎉' },
   moderation: { warnTimeoutAt: 3, warnTimeoutMinutes: 60 },
   economy: {
     currency: '🪙', startBalance: 100,
@@ -87,7 +90,7 @@ const flush = () => { try { fs.writeFileSync(DB_FILE, JSON.stringify(db)); } cat
 for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => { flush(); process.exit(0); });
 process.on('unhandledRejection', e => console.error('Unhandled:', e));
 
-const G = id => (db.guilds[id] ??= { s: {}, warns: {}, cc: {}, gw: {}, disabled: [] });
+const G = id => (db.guilds[id] ??= { s: {}, warns: {}, cc: {}, gw: {}, disabled: [], am: {}, sg: {}, bd: {} });
 const U = (gid, uid) => (db.users[`${gid}:${uid}`] ??= { bal: CONFIG.economy.startBalance, bank: 0, xp: 0, lvl: 0, daily: 0, work: 0, inv: {}, afk: null });
 const featureOn = (gid, f) => CONFIG.features[f] !== false && !G(gid).disabled.includes(f);
 
@@ -151,7 +154,7 @@ const S = () => new SlashCommandBuilder().setDMPermission(false);
 const add = (category, data, run, opts = {}) => commands.set(data.name, { category, data, run, ...opts });
 const userOpt = (o, req = false, d = 'Target user') => o.setName('user').setDescription(d).setRequired(req);
 const strOpt = (n, d, req = false) => o => o.setName(n).setDescription(d).setRequired(req);
-const CAT_EMOJI = { General: '🧭', Fun: '🎉', Economy: '💰', Leveling: '📈', Moderation: '🛡️', Utility: '🧰', Admin: '⚙️' };
+const CAT_EMOJI = { General: '🧭', Fun: '🎉', Economy: '💰', Leveling: '📈', Moderation: '🛡️', Utility: '🧰', Admin: '⚙️', Welcome: '👋', Automod: '🤖', Suggestions: '💡', Birthdays: '🎂' };
 
 // ───────────────────────── GENERAL ─────────────────────────
 add('General', S().setName('ping').setDescription('Check bot latency'), async i => {
@@ -220,6 +223,12 @@ add('General', S().setName('avatar').setDescription("Show someone's avatar").add
   i.reply({ embeds: [emb(i.guildId, `${u.username}'s avatar`).setImage(u.displayAvatarURL({ size: 1024 }))] });
 });
 
+add('General', S().setName('servericon').setDescription('Show the server icon'), i => {
+  const icon = i.guild.iconURL({ size: 1024 });
+  if (!icon) return i.reply({ content: 'This server has no icon.', flags: EPH });
+  i.reply({ embeds: [emb(i.guildId, `${i.guild.name}'s icon`).setImage(icon)] });
+});
+
 // ───────────────────────── FUN ─────────────────────────
 const BALL = ['Absolutely.', 'It is certain.', 'Without a doubt.', 'Signs point to yes.', 'Ask again later.', 'Cannot predict now.', "Don't count on it.", 'My sources say no.', 'Very doubtful.', 'Not a chance.'];
 const JOKES = ['Why do programmers prefer dark mode? Because light attracts bugs.', 'I told my computer I needed a break. Now it won\'t stop sending me Kit-Kat ads.', 'There are 10 kinds of people: those who understand binary and those who don\'t.', 'Why did the developer go broke? He used up all his cache.', 'A SQL query walks into a bar, sees two tables and asks: "Can I join you?"', 'Debugging: being the detective in a crime movie where you are also the murderer.'];
@@ -277,6 +286,10 @@ add('Fun', S().setName('ship').setDescription('Check compatibility')
 
 add('Fun', S().setName('joke').setDescription('Tell a joke'), i => i.reply({ embeds: [emb(i.guildId, '😂 Joke', pick(JOKES))] }), { feature: 'fun' });
 add('Fun', S().setName('fact').setDescription('Random fact'), i => i.reply({ embeds: [emb(i.guildId, '🧠 Did you know?', pick(FACTS))] }), { feature: 'fun' });
+
+const TOPICS = ['If you could instantly master one skill, what would it be?', 'What is the best trip you have ever taken?', 'Which fictional world would you live in for a week?', 'What small thing makes your day instantly better?', 'If you had a free month and an unlimited budget, what would you do?', 'What is a food everyone loves but you secretly dislike?', 'Which three items would you bring to a desert island?'];
+add('Fun', S().setName('topic').setDescription('Random conversation starter'), i =>
+  i.reply({ embeds: [emb(i.guildId, '💬 Conversation starter', pick(TOPICS))] }), { feature: 'fun' });
 
 add('Fun', S().setName('action').setDescription('Interact with someone')
   .addStringOption(o => o.setName('type').setDescription('What to do').setRequired(true).addChoices(...Object.keys(ACTIONS).map(k => ({ name: k, value: k }))))
@@ -577,6 +590,18 @@ add('Utility', S().setName('calc').setDescription('Calculate an expression').add
   i.reply({ embeds: [emb(i.guildId, '🧮 Calculator', `\`${i.options.getString('expression')}\` = **${r}**`)] });
 });
 
+add('Utility', S().setName('roleinfo').setDescription('Info about a role').addRoleOption(o => o.setName('role').setDescription('Role').setRequired(true)), i => {
+  const r = i.options.getRole('role');
+  i.reply({ embeds: [emb(i.guildId, `🏷️ Role: ${r.name}`).addFields(
+    { name: 'ID', value: r.id, inline: true },
+    { name: 'Color', value: r.hexColor, inline: true },
+    { name: 'Position', value: String(r.rawPosition), inline: true },
+    { name: 'Members', value: fmt(i.guild.members.cache.filter(x => x.roles.cache.has(r.id)).size), inline: true },
+    { name: 'Mentionable', value: r.mentionable ? 'Yes' : 'No', inline: true },
+    { name: 'Hoisted', value: r.hoist ? 'Yes' : 'No', inline: true },
+    { name: 'Created', value: ts(r.createdTimestamp) })] });
+});
+
 // ───────────────────────── ADMIN ─────────────────────────
 const chOpt = (o, n, d, req) => o.setName(n).setDescription(d).addChannelTypes(ChannelType.GuildText).setRequired(!!req);
 add('Admin', S().setName('config').setDescription('Customize the bot for this server').setDefaultMemberPermissions(P.ManageGuild)
@@ -687,6 +712,184 @@ async function endGiveaway(gid, mid) {
   ch?.send(winners.length ? `🎉 Congratulations ${list}! You won **${g.prize}**!` : `😔 No valid entries for **${g.prize}**.`).catch(() => {});
 }
 
+// ───────────────────────── WELCOME ─────────────────────────
+add('Welcome', S().setName('welcome').setDescription('Set up welcome, leave and DM greetings').setDefaultMemberPermissions(P.ManageGuild)
+  .addSubcommand(s => s.setName('view').setDescription('Show current welcome settings'))
+  .addSubcommand(s => s.setName('channel').setDescription('Set the welcome channel').addChannelOption(o => chOpt(o, 'channel', 'Channel for greetings', true)))
+  .addSubcommand(s => s.setName('message').setDescription('Set the welcome message').addStringOption(strOpt('text', 'Vars: {user} {username} {server} {count}', true)))
+  .addSubcommand(s => s.setName('leave').setDescription('Set the leave message').addStringOption(strOpt('text', 'Vars: {username} {server} {count}', true)))
+  .addSubcommand(s => s.setName('dm').setDescription('Toggle a private DM greeting').addBooleanOption(o => o.setName('enabled').setDescription('Send new members a DM').setRequired(true)).addStringOption(strOpt('dm_message', 'Vars: {user} {username} {server}')))
+  .addSubcommand(s => s.setName('autorole').setDescription('Role given to new members (omit role to disable)').addRoleOption(o => o.setName('role').setDescription('Role')))
+  .addSubcommand(s => s.setName('test').setDescription('Preview the welcome message in its channel')), async i => {
+  const s = G(i.guildId).s, sc = i.options.getSubcommand(), ok = t => i.reply({ embeds: [emb(i.guildId, '✅ Welcome updated', t)] });
+  if (sc === 'view') {
+    const c = id => (id ? `<#${id}>` : '`not set`');
+    return i.reply({ embeds: [emb(i.guildId, '👋 Welcome settings').addFields(
+      { name: 'Channel', value: c(s.welcomeChannel), inline: true },
+      { name: 'Autorole', value: s.autorole ? `<@&${s.autorole}>` : '`not set`', inline: true },
+      { name: 'DM greeting', value: s.welcomeDM ? 'on' : 'off', inline: true },
+      { name: 'Welcome text', value: s.welcomeMsg ?? CONFIG.welcome.message },
+      { name: 'Leave text', value: s.leaveMsg ?? CONFIG.welcome.leave },
+      { name: 'DM text', value: s.welcomeDMMsg ?? CONFIG.welcome.dmMessage })] });
+  }
+  if (sc === 'channel') { s.welcomeChannel = i.options.getChannel('channel').id; save(); return ok(`Greetings → <#${s.welcomeChannel}>.`); }
+  if (sc === 'message') { s.welcomeMsg = i.options.getString('text'); save(); return ok('Welcome message updated.'); }
+  if (sc === 'leave') { s.leaveMsg = i.options.getString('text'); save(); return ok('Leave message updated.'); }
+  if (sc === 'dm') { s.welcomeDM = i.options.getBoolean('enabled'); if (i.options.getString('dm_message')) s.welcomeDMMsg = i.options.getString('dm_message'); save(); return ok(`DM greetings are now **${s.welcomeDM ? 'on' : 'off'}**.`); }
+  if (sc === 'autorole') { const r = i.options.getRole('role'); s.autorole = r?.id ?? null; save(); return ok(r ? `Autorole → ${r}.` : 'Autorole disabled.'); }
+  if (sc === 'test') {
+    if (!s.welcomeChannel) return i.reply({ content: '❌ No welcome channel set — run `/welcome channel` first.', flags: EPH });
+    const vars = { user: `<@${i.user.id}>`, username: i.user.username, server: i.guild.name, count: i.guild.memberCount };
+    i.guild.channels.cache.get(s.welcomeChannel)?.send({ embeds: [emb(i.guildId, null, fill(s.welcomeMsg ?? CONFIG.welcome.message, vars)).setThumbnail(i.user.displayAvatarURL())], allowedMentions: { users: [i.user.id] } }).catch(() => {});
+    return i.reply({ content: `✅ Preview sent to <#${s.welcomeChannel}>.`, flags: EPH });
+  }
+}, { feature: 'welcome' });
+
+// ───────────────────────── AUTOMOD ─────────────────────────
+const AM = gid => { const g = G(gid); return g.am ??= { inviteLinks: true, links: false, words: [], mentionLimit: 0, spamMsgs: 0, spamSecs: 10, punish: 'delete' }; };
+const spamCache = new Map();
+const amStrikes = new Map();
+
+add('Automod', S().setName('automod').setDescription('Configure the automoderator').setDefaultMemberPermissions(P.ManageGuild)
+  .addSubcommand(s => s.setName('view').setDescription('Show current automod settings'))
+  .addSubcommand(s => s.setName('toggle').setDescription('Turn an automod rule on or off')
+    .addStringOption(o => o.setName('rule').setDescription('Rule').setRequired(true).addChoices(
+      { name: 'Block invite links', value: 'inviteLinks' }, { name: 'Block all links', value: 'links' },
+      { name: 'Mention spam', value: 'mentionLimit' }, { name: 'Anti-spam', value: 'spam' }))
+    .addBooleanOption(o => o.setName('enabled').setDescription('On or off').setRequired(true)))
+  .addSubcommand(s => s.setName('mentions').setDescription('Max mentions per message (0 = off)').addIntegerOption(o => o.setName('limit').setDescription('Limit').setMinValue(0).setMaxValue(20).setRequired(true)))
+  .addSubcommand(s => s.setName('spam').setDescription('Anti-spam: max messages in a time window').addIntegerOption(o => o.setName('messages').setDescription('Max messages (0 = off)').setMinValue(0).setMaxValue(20).setRequired(true)).addIntegerOption(o => o.setName('seconds').setDescription('Window length (3-60s)').setMinValue(3).setMaxValue(60)))
+  .addSubcommand(s => s.setName('punish').setDescription('What happens when a rule is broken').addStringOption(o => o.setName('action').setDescription('Action').setRequired(true).addChoices({ name: 'Delete the message', value: 'delete' }, { name: 'Delete + timeout after 3 strikes', value: 'timeout' })))
+  .addSubcommand(s => s.setName('words_add').setDescription('Add blocked words (comma-separated)').addStringOption(strOpt('words', 'word1, word2, …', true)))
+  .addSubcommand(s => s.setName('words_remove').setDescription('Remove a blocked word').addStringOption(strOpt('word', 'Word to unblock', true)))
+  .addSubcommand(s => s.setName('words_list').setDescription('List blocked words'))
+  .addSubcommand(s => s.setName('words_clear').setDescription('Clear all blocked words')), async i => {
+  const am = AM(i.guildId), sc = i.options.getSubcommand(), ok = t => i.reply({ embeds: [emb(i.guildId, '✅ Automod updated', t)] });
+  if (sc === 'view') return i.reply({ embeds: [emb(i.guildId, '🤖 Automod settings').addFields(
+    { name: 'Invite links', value: am.inviteLinks ? '🚫 blocked' : 'allowed', inline: true },
+    { name: 'Links', value: am.links ? '🚫 blocked' : 'allowed', inline: true },
+    { name: 'Mentions', value: am.mentionLimit ? `${am.mentionLimit} max` : 'off', inline: true },
+    { name: 'Anti-spam', value: am.spamMsgs ? `${am.spamMsgs} msgs / ${am.spamSecs}s` : 'off', inline: true },
+    { name: 'Punishment', value: am.punish === 'timeout' ? 'delete + timeout (3 strikes)' : 'delete only', inline: true },
+    { name: 'Blocked words', value: am.words.length ? am.words.map(w => `\`${w}\``).join(', ') : 'none' })] });
+  if (sc === 'toggle') {
+    const rule = i.options.getString('rule'), on = i.options.getBoolean('enabled');
+    if (rule === 'spam') am.spamMsgs = on ? (am.spamMsgs || 6) : 0;
+    else if (rule === 'mentionLimit') am.mentionLimit = on ? (am.mentionLimit || 8) : 0;
+    else am[rule] = on;
+    save(); return ok(`**${rule}** is now **${on ? 'on' : 'off'}**.`);
+  }
+  if (sc === 'mentions') { am.mentionLimit = i.options.getInteger('limit'); save(); return ok(am.mentionLimit ? `Mention limit: **${am.mentionLimit}** per message.` : 'Mention filter off.'); }
+  if (sc === 'spam') { am.spamMsgs = i.options.getInteger('messages'); am.spamSecs = i.options.getInteger('seconds') ?? 10; save(); return ok(am.spamMsgs ? `Anti-spam: more than **${am.spamMsgs}** messages in **${am.spamSecs}s**.` : 'Anti-spam off.'); }
+  if (sc === 'punish') { am.punish = i.options.getString('action'); save(); return ok(`Violations now: **${am.punish === 'timeout' ? 'delete + timeout after 3 strikes' : 'message deleted'}**.`); }
+  if (sc === 'words_add') {
+    const list = i.options.getString('words').toLowerCase().split(/[,\s]+/).filter(x => x.length > 1 && x.length <= 30);
+    let added = 0;
+    for (const w of list) if (!am.words.includes(w) && am.words.length < 100) { am.words.push(w); added++; }
+    save(); return ok(`Added **${added}** word(s) — **${am.words.length}** blocked in total.`);
+  }
+  if (sc === 'words_remove') { const w = i.options.getString('word').toLowerCase().trim(); am.words = am.words.filter(x => x !== w); save(); return ok(`Removed \`${w}\` — **${am.words.length}** blocked in total.`); }
+  if (sc === 'words_list') return i.reply({ embeds: [emb(i.guildId, '🤖 Blocked words', am.words.map(w => `\`${w}\``).join(', ') || 'None yet.')] });
+  if (sc === 'words_clear') { am.words = []; save(); return ok('All blocked words were cleared.'); }
+}, { feature: 'automod' });
+
+// ───────────────────────── SUGGESTIONS ─────────────────────────
+const SG = gid => { const g = G(gid); return g.sg ??= { channel: null, count: 0, data: {} }; };
+const sgRow = mid => new ActionRowBuilder().addComponents(
+  new ButtonBuilder().setCustomId(`sgt:up:${mid}`).setLabel('Upvote').setEmoji('👍').setStyle(ButtonStyle.Secondary),
+  new ButtonBuilder().setCustomId(`sgt:down:${mid}`).setLabel('Downvote').setEmoji('👎').setStyle(ButtonStyle.Secondary),
+  new ButtonBuilder().setCustomId(`sgt:approve:${mid}`).setLabel('Approve').setEmoji('✅').setStyle(ButtonStyle.Success),
+  new ButtonBuilder().setCustomId(`sgt:decline:${mid}`).setLabel('Decline').setEmoji('❌').setStyle(ButtonStyle.Danger),
+);
+const sgEmbed = (gid, mid, d) => {
+  const votes = Object.values(d.votes ?? {});
+  const up = votes.filter(v => v === 'up').length, down = votes.filter(v => v === 'down').length;
+  const st = d.status === 'approved' ? '✅ Approved' : d.status === 'declined' ? '❌ Declined' : '⏳ Pending';
+  return emb(gid, `💡 Suggestion #${d.num}`, d.text)
+    .setAuthor({ name: `Suggested by ${d.author.tag}`, iconURL: d.author.avatar })
+    .addFields({ name: 'Votes', value: `👍 **${up}**  |  👎 **${down}**`, inline: true }, { name: 'Status', value: st, inline: true })
+    .setColor(d.status === 'approved' ? '#2ecc71' : d.status === 'declined' ? '#e74c3c' : color(gid))
+    .setFooter({ text: `ID: ${mid} • ${CONFIG.footer}` });
+};
+
+add('Suggestions', S().setName('suggest').setDescription('Submit a suggestion to the server staff').addStringOption(strOpt('text', 'Your suggestion', true)), async i => {
+  const sg = SG(i.guildId), ch = i.guild.channels.cache.get(sg.channel);
+  if (!ch) return i.reply({ content: '❌ Suggestions are not set up — an admin needs to run `/suggestions channel` first.', flags: EPH });
+  const d = { num: (sg.count ?? 0) + 1, text: i.options.getString('text').slice(0, 1000), author: { id: i.user.id, tag: i.user.tag, avatar: i.user.displayAvatarURL() }, status: 'pending', votes: {} };
+  await i.deferReply({ flags: EPH });
+  try {
+    const msg = await ch.send({ embeds: [sgEmbed(i.guildId, '?', d)], components: [sgRow('?')] });
+    sg.count = d.num; sg.data[msg.id] = d; save();
+    await msg.edit({ embeds: [sgEmbed(i.guildId, msg.id, d)], components: [sgRow(msg.id)] });
+    await i.editReply({ content: `✅ Your suggestion was posted: ${msg.url}` });
+  } catch { await i.editReply({ content: '❌ I could not post the suggestion — check my permissions in that channel.' }); }
+}, { feature: 'suggestions' });
+
+add('Suggestions', S().setName('suggestions').setDescription('Configure the suggestion system').setDefaultMemberPermissions(P.ManageGuild)
+  .addSubcommand(s => s.setName('channel').setDescription('Set where suggestions are posted').addChannelOption(o => chOpt(o, 'channel', 'Suggestions channel', true)))
+  .addSubcommand(s => s.setName('stats').setDescription('Suggestion statistics'))
+  .addSubcommand(s => s.setName('clear').setDescription('Forget all stored suggestions')), async i => {
+  const sg = SG(i.guildId), sc = i.options.getSubcommand();
+  if (sc === 'channel') { sg.channel = i.options.getChannel('channel').id; save(); return i.reply({ embeds: [emb(i.guildId, '✅ Suggestions', `New suggestions will be posted in <#${sg.channel}>.`)] }); }
+  if (sc === 'stats') {
+    const all = Object.values(sg.data ?? {}), c = s => all.filter(d => d.status === s).length;
+    return i.reply({ embeds: [emb(i.guildId, '📊 Suggestion stats').addFields(
+      { name: 'Total', value: fmt(all.length), inline: true },
+      { name: '⏳ Pending', value: fmt(c('pending')), inline: true },
+      { name: '✅ Approved', value: fmt(c('approved')), inline: true },
+      { name: '❌ Declined', value: fmt(c('declined')), inline: true })] });
+  }
+  sg.data = {}; save();
+  return i.reply({ embeds: [emb(i.guildId, '✅ Suggestions', 'Stored suggestion data was cleared (posted messages stay).')] });
+}, { feature: 'suggestions' });
+
+// ───────────────────────── BIRTHDAYS ─────────────────────────
+const BD = gid => { const g = G(gid); return g.bd ??= { channel: null, message: null, list: {} }; };
+const mmdd = (m, d) => `${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+
+add('Birthdays', S().setName('birthday').setDescription('Never forget a birthday again')
+  .addSubcommand(s => s.setName('set').setDescription('Save your birthday')
+    .addIntegerOption(o => o.setName('day').setDescription('Day of month (1-31)').setMinValue(1).setMaxValue(31).setRequired(true))
+    .addIntegerOption(o => o.setName('month').setDescription('Month (1-12)').setMinValue(1).setMaxValue(12).setRequired(true))
+    .addIntegerOption(o => o.setName('year').setDescription('Birth year (optional — shows your age)').setMinValue(1900).setMaxValue(new Date().getFullYear())))
+  .addSubcommand(s => s.setName('clear').setDescription('Remove your birthday'))
+  .addSubcommand(s => s.setName('show').setDescription("Show someone's birthday").addUserOption(o => userOpt(o)))
+  .addSubcommand(s => s.setName('list').setDescription('All birthdays in this server'))
+  .addSubcommand(s => s.setName('upcoming').setDescription('The birthdays coming up next'))
+  .addSubcommand(s => s.setName('channel').setDescription('(Admin) Where birthday greetings are posted').addChannelOption(o => chOpt(o, 'channel', 'Channel', true)))
+  .addSubcommand(s => s.setName('message').setDescription('(Admin) Birthday greeting text').addStringOption(strOpt('text', 'Vars: {user} {server}', true))), async i => {
+  const bd = BD(i.guildId), sc = i.options.getSubcommand(), ok = t => i.reply({ embeds: [emb(i.guildId, '🎂 Birthdays', t)] });
+  if (sc === 'set') {
+    const day = i.options.getInteger('day'), month = i.options.getInteger('month'), year = i.options.getInteger('year');
+    let max = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1];
+    if (month === 2 && year && !((year % 4 === 0 && year % 100 !== 0) || year % 400 === 0)) max = 28;
+    if (day > max) return i.reply({ content: `❌ ${month}/${day} is not a valid date.`, flags: EPH });
+    bd.list[i.user.id] = { m: month, d: day, ...(year ? { y: year } : {}) }; save();
+    return ok(`Saved **${mmdd(month, day)}**${year ? ` (turning ${new Date().getFullYear() - year} this year)` : ''} — I will announce it ${bd.channel ? `in <#${bd.channel}>` : 'once an admin runs `/birthday channel`'}.`);
+  }
+  if (sc === 'clear') { delete bd.list[i.user.id]; save(); return ok('Your birthday was removed.'); }
+  if (sc === 'show') {
+    const u = i.options.getUser('user') ?? i.user, b = bd.list[u.id];
+    if (!b) return i.reply({ content: `❌ ${u} has not saved a birthday.`, flags: EPH });
+    return i.reply({ embeds: [emb(i.guildId, `🎂 ${u.username}'s birthday`, `**${mmdd(b.m, b.d)}**${b.y ? ` — turns **${new Date().getFullYear() - b.y}** this year` : ''}`)] });
+  }
+  if (sc === 'list') {
+    const rows = Object.entries(bd.list).map(([uid, b]) => ({ uid, b })).sort((a, z) => a.b.m - z.b.m || a.b.d - z.b.d);
+    return i.reply({ embeds: [emb(i.guildId, '🎂 Birthdays', rows.map(r => `**${mmdd(r.b.m, r.b.d)}** — <@${r.uid}>${r.b.y ? ` *(age ${new Date().getFullYear() - r.b.y})*` : ''}`).join('\n') || 'Nobody has saved a birthday yet. Use `/birthday set`!')], allowedMentions: { parse: [] } });
+  }
+  if (sc === 'upcoming') {
+    const t = new Date(), y = t.getFullYear(), todayN = Math.round(Date.UTC(y, t.getMonth(), t.getDate()) / 864e5);
+    const rows = Object.entries(bd.list).map(([uid, b]) => {
+      let n = Math.round(Date.UTC(y, b.m - 1, b.d) / 864e5);
+      if (n < todayN) n = Math.round(Date.UTC(y + 1, b.m - 1, b.d) / 864e5);
+      return { uid, b, days: n - todayN };
+    }).sort((x, z) => x.days - z.days).slice(0, 10);
+    return i.reply({ embeds: [emb(i.guildId, '⏳ Upcoming birthdays', rows.map(r => `**${mmdd(r.b.m, r.b.d)}** — <@${r.uid}> ${r.days === 0 ? '— **today!** 🎉' : `— in **${r.days} day${r.days === 1 ? '' : 's'}**`}`).join('\n') || 'Nobody has saved a birthday yet.')], allowedMentions: { parse: [] } });
+  }
+  if (sc === 'channel') { bd.channel = i.options.getChannel('channel').id; save(); return ok(`Greetings → <#${bd.channel}>.`); }
+  if (sc === 'message') { bd.message = i.options.getString('text'); save(); return ok('Birthday message updated.'); }
+}, { feature: 'birthdays' });
+
 // ════════════════════════════════════════════════════════════════════
 //  Client + events
 // ════════════════════════════════════════════════════════════════════
@@ -697,6 +900,7 @@ const client = new Client({
 });
 
 let statusIdx = 0;
+let bdLast = null;                               // last day (MM-DD) birthday greetings were sent
 function setStatus() {
   const s = CONFIG.statuses[statusIdx++ % CONFIG.statuses.length]; if (!s) return;
   const vars = { guilds: client.guilds.cache.size, users: fmt(client.guilds.cache.reduce((a, g) => a + g.memberCount, 0)), commands: commands.size };
@@ -723,6 +927,21 @@ client.once(Events.ClientReady, async () => {
     }
     if (db.reminders.some(r => r.at <= now)) { db.reminders = db.reminders.filter(r => r.at > now); save(); }
     for (const [gid, gs] of Object.entries(db.guilds)) for (const [mid, g] of Object.entries(gs.gw)) if (!g.ended && g.end <= now) await endGiveaway(gid, mid);
+    const today = new Date().toISOString().slice(5, 10);       // MM-DD (UTC)
+    if (bdLast !== today) {
+      bdLast = today;
+      for (const [gid, gs] of Object.entries(db.guilds)) {
+        const bd = gs.bd;
+        if (!bd?.channel || !featureOn(gid, 'birthdays')) continue;
+        const ch = client.guilds.cache.get(gid)?.channels.cache.get(bd.channel);
+        if (!ch?.send) continue;
+        for (const [uid, b] of Object.entries(bd.list ?? {})) {
+          if (mmdd(b.m, b.d) !== today) continue;
+          ch.send({ content: fill(bd.message ?? CONFIG.birthdays.message, { user: `<@${uid}>`, server: client.guilds.cache.get(gid)?.name ?? 'the server' }), allowedMentions: { users: [uid] } }).catch(() => {});
+        }
+      }
+    }
+    for (const [k, c] of spamCache) if (Date.now() - c.start > 120000) spamCache.delete(k);
     for (const [k, v] of cooldowns) if (v < now) cooldowns.delete(k);
   }, 10000);
 });
@@ -750,6 +969,22 @@ async function onButton(i) {
     const had = g.entries.includes(i.user.id);
     g.entries = had ? g.entries.filter(x => x !== i.user.id) : [...g.entries, i.user.id]; save();
     return i.reply({ content: had ? '➖ You left the giveaway.' : `🎉 You're in! (${g.entries.length} entries)`, flags: EPH });
+  }
+  if (k === 'sgt') {
+    const mid = i.customId.split(':')[2], d = SG(i.guildId).data?.[mid];
+    if (!d) return i.reply({ content: '❌ This suggestion no longer exists.', flags: EPH });
+    if (a === 'up' || a === 'down') {
+      if (d.votes[i.user.id] === a) delete d.votes[i.user.id]; else d.votes[i.user.id] = a;
+      save();
+      return i.update({ embeds: [sgEmbed(i.guildId, mid, d)], components: [sgRow(mid)] });
+    }
+    if (!i.member.permissions.has(P.ManageGuild)) return i.reply({ content: '❌ Only staff can decide suggestions.', flags: EPH });
+    if (d.status !== 'pending') return i.reply({ content: `❌ This suggestion was already **${d.status}**.`, flags: EPH });
+    d.status = a === 'approve' ? 'approved' : 'declined'; save();
+    await i.update({ embeds: [sgEmbed(i.guildId, mid, d)], components: [sgRow(mid)] });
+    const author = await i.client.users.fetch(d.author.id).catch(() => null);
+    author?.send(`📢 Your suggestion in **${i.guild.name}** was **${d.status}** by the staff!`).catch(() => {});
+    return;
   }
   if (k === 'ticket' && a === 'open') {
     if (!featureOn(i.guildId, 'tickets')) return i.reply({ content: 'Tickets are disabled.', flags: EPH });
@@ -794,6 +1029,36 @@ const xpCd = new Map();
 client.on('messageCreate', async m => {
   if (m.author.bot || !m.guild) return;
   const gid = m.guild.id, gs = G(gid);
+  // Automod
+  if (featureOn(gid, 'automod') && m.member && !m.member.permissions.has(P.ManageMessages)) {
+    const am = AM(gid);
+    let hit = null;
+    if (am.inviteLinks && /discord\.(gg|com\/invite)\/\S+/i.test(m.content)) hit = 'Invite link';
+    else if (am.links && /https?:\/\//i.test(m.content)) hit = 'Link';
+    else if (am.words.length && am.words.some(w => new RegExp('\\b' + w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\b', 'i').test(m.content))) hit = 'Blocked word';
+    else if (am.mentionLimit && m.mentions.users.size > am.mentionLimit) hit = 'Mention spam';
+    if (!hit && am.spamMsgs) {
+      const key = `${gid}:${m.author.id}`, c = spamCache.get(key) ?? { n: 0, start: Date.now() };
+      if (Date.now() - c.start > am.spamSecs * 1000) { c.n = 0; c.start = Date.now(); }
+      c.n++; spamCache.set(key, c);
+      if (c.n > am.spamMsgs) hit = 'Spamming';
+    }
+    if (hit) {
+      m.delete().catch(() => {});
+      const skey = `${gid}:${m.author.id}`, strikes = (amStrikes.get(skey) ?? 0) + 1;
+      amStrikes.set(skey, strikes);
+      setTimeout(() => amStrikes.set(skey, Math.max(0, (amStrikes.get(skey) ?? 1) - 1)), 60000);
+      if (am.punish === 'timeout' && strikes >= 3) {
+        amStrikes.set(skey, 0);
+        m.member.timeout(10 * 6e4, `Automod: ${hit}`).catch(() => {});
+        m.channel.send({ content: `🔇 ${m.author} was muted for 10 minutes (automod: **${hit}**).`, allowedMentions: { parse: [] } }).then(x => setTimeout(() => x.delete().catch(() => {}), 8000)).catch(() => {});
+      } else {
+        m.channel.send({ content: `🤖 ${m.author}, your message was removed (automod: **${hit}**).`, allowedMentions: { parse: [] } }).then(x => setTimeout(() => x.delete().catch(() => {}), 6000)).catch(() => {});
+      }
+      modLog(m.guild, emb(gid, '🤖 Automod', `**User:** ${m.author} (${m.author.tag})\n**Reason:** ${hit}\n**Channel:** ${m.channel}\n**Content:** ${(m.content || '').slice(0, 500)}`));
+      return;
+    }
+  }
   // AFK handling
   const me = db.users[`${gid}:${m.author.id}`];
   if (me?.afk) { me.afk = null; save(); m.reply('👋 Welcome back, I removed your AFK.').then(x => setTimeout(() => x.delete().catch(() => {}), 5000)).catch(() => {}); }
@@ -833,11 +1098,13 @@ client.on('guildMemberAdd', m => {
   const gs = G(m.guild.id);
   if (gs.s.autorole) m.roles.add(gs.s.autorole).catch(() => {});
   modLog(m.guild, emb(m.guild.id, '📥 Member joined', `${m} (${m.user.tag})\nAccount created ${ts(m.user.createdTimestamp)}`));
-  if (!featureOn(m.guild.id, 'welcome') || !gs.s.welcomeChannel) return;
-  m.guild.channels.cache.get(gs.s.welcomeChannel)?.send({
-    embeds: [emb(m.guild.id, null, fill(gs.s.welcomeMsg ?? CONFIG.welcome.message, memberVars(m))).setThumbnail(m.user.displayAvatarURL())],
-    allowedMentions: { users: [m.id] },
-  }).catch(() => {});
+  if (featureOn(m.guild.id, 'welcome')) {
+    if (gs.s.welcomeChannel) m.guild.channels.cache.get(gs.s.welcomeChannel)?.send({
+      embeds: [emb(m.guild.id, null, fill(gs.s.welcomeMsg ?? CONFIG.welcome.message, memberVars(m))).setThumbnail(m.user.displayAvatarURL())],
+      allowedMentions: { users: [m.id] },
+    }).catch(() => {});
+    if (gs.s.welcomeDM) dm(m.user, fill(gs.s.welcomeDMMsg ?? CONFIG.welcome.dmMessage, memberVars(m)));
+  }
 });
 client.on('guildMemberRemove', m => {
   const gs = G(m.guild.id);
